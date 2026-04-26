@@ -42,7 +42,7 @@ This extension automatically intercepts successful `200 OK` responses and applie
 
 \## 🚀 Installation
 
-1\. Clone this repository or download the `auto\_idor\_hunter.py` file.
+1\. Clone this repository or download the `auto_idor_hunter.py` file.
 
 2\. Open Burp Suite.
 
@@ -52,7 +52,7 @@ This extension automatically intercepts successful `200 OK` responses and applie
 
 5\. Set the \*\*Extension Type\*\* to `Python`.
 
-6\. Click \*\*Select File...\*\* and choose the `auto\_idor\_hunter.py` script.
+6\. Click \*\*Select File...\*\* and choose the `auto_idor_hunter.py` script.
 
 7\. Click \*\*Next\*\*. Ensure there are no errors in the `Errors` tab and look for the successful load message in the `Output` tab.
 
