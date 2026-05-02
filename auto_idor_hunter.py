@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from burp import IBurpExtender, IHttpListener, IScanIssue
 import threading
+import time
 import re
 import json
 import copy
@@ -11,14 +12,18 @@ import copy
 # ==========================================
 CONFIG = {
     "test_strategies": {
-        "sequential": True,           # +1 and -1
-        "edge_cases": ["0", "1", "-1"], # Boundary testing
-        "admin_ids": ["admin", "root", "system"], # Common role IDs
-        "uuid_downgrade": True        # Change UUIDs to 0 or 1
+        "sequential": True,           
+        "edge_cases": ["0", "1", "-1"], 
+        "admin_ids": ["admin", "root", "system"], 
+        "uuid_downgrade": True        
     },
     "target_parameters": [
         "id", "user", "account", "project", "order", "doc", "profile"
-    ]
+    ],
+    "stealth_mode": {
+        "enable_deduplication": True, # Prevents fuzzing the exact same endpoint twice
+        "delay_seconds": 0.5          # Wait half a second between requests to avoid WAF blocks
+    }
 }
 
 class BurpExtender(IBurpExtender, IHttpListener):
@@ -26,10 +31,13 @@ class BurpExtender(IBurpExtender, IHttpListener):
         self._callbacks = callbacks
         self._helpers = callbacks.getHelpers()
         
-        # Original name restored
+        # Pro-Level Stealth Memory
+        self.fuzzed_endpoints = set()
+        self.lock = threading.Lock()
+        
         callbacks.setExtensionName("Ultimate IDOR & BOLA Fuzzer")
         callbacks.registerHttpListener(self)
-        print("Ultimate IDOR & BOLA Fuzzer loaded! JSON, Headers, and Cookies armed.")
+        print("Ultimate IDOR & BOLA Fuzzer loaded! Stealth Mode, Deduplication, and Delay Active.")
         
     def processHttpMessage(self, toolFlag, messageIsRequest, messageInfo):
         if messageIsRequest: return
@@ -53,11 +61,26 @@ class BurpExtender(IBurpExtender, IHttpListener):
         t.start()
 
     def fuzz_request(self, messageInfo, url, requestBytes, originalBodySize, requestInfo):
+        method = requestInfo.getMethod()
+        path = url.getPath()
+        
+        # ==========================================
+        # STEALTH: DEDUPLICATION ENGINE
+        # ==========================================
+        if CONFIG["stealth_mode"]["enable_deduplication"]:
+            # Generalize the path to group IDs (e.g., /api/user/1055 -> /api/user/<id>)
+            generalized_path = re.sub(r'/\d+', '/<id>', path)
+            endpoint_sig = method + ":" + generalized_path
+            
+            with self.lock:
+                if endpoint_sig in self.fuzzed_endpoints:
+                    return # We already fuzzed this endpoint structure, stay quiet.
+                self.fuzzed_endpoints.add(endpoint_sig)
+
         httpService = messageInfo.getHttpService()
         parameters = requestInfo.getParameters()
         headers = list(requestInfo.getHeaders())
         body = requestBytes[requestInfo.getBodyOffset():]
-        path = url.getPath()
         
         # ==========================================
         # 1. STANDARD PARAMETER & COOKIE FUZZING
@@ -78,13 +101,11 @@ class BurpExtender(IBurpExtender, IHttpListener):
                         fuzz_vals = CONFIG["test_strategies"]["admin_ids"]
 
                     for fuzz_str in fuzz_vals:
-                        # Basic IDOR & Cookies
                         new_param = self._helpers.buildParameter(param.getName(), fuzz_str, param.getType())
                         req_basic = self._helpers.updateParameter(requestBytes, new_param)
                         attack_name = "IDOR (Cookie)" if param.getType() == 2 else "IDOR (Parameter)"
                         self.send_and_diff(attack_name, param.getName(), val, fuzz_str, originalBodySize, httpService, req_basic)
 
-                        # HPP (HTTP Parameter Pollution)
                         if param.getType() in [0, 1]: 
                             req_hpp = self._helpers.addParameter(requestBytes, new_param)
                             self.send_and_diff("IDOR (HPP)", param.getName(), val, "Array", originalBodySize, httpService, req_hpp)
@@ -109,7 +130,7 @@ class BurpExtender(IBurpExtender, IHttpListener):
                 pass 
 
         # ==========================================
-        # 3. HEADER FUZZING (X-User-Id, Authorization, etc.)
+        # 3. HEADER FUZZING (X-User-Id, etc.)
         # ==========================================
         for i, header in enumerate(headers):
             if ":" in header and i > 0: 
@@ -149,7 +170,6 @@ class BurpExtender(IBurpExtender, IHttpListener):
     # ==========================================
     def modify_json_ids(self, json_data):
         modifications = []
-        
         def walk_and_modify(obj, path=""):
             if isinstance(obj, dict):
                 for key, value in obj.items():
@@ -157,16 +177,13 @@ class BurpExtender(IBurpExtender, IHttpListener):
                         if isinstance(value, (int, float)) or (isinstance(value, str) and value.isdigit()):
                             orig_val = int(value)
                             new_val = orig_val + 1
-                            
                             mod_json = copy.deepcopy(json_data)
                             self.set_nested_value(mod_json, path + [key], new_val)
                             modifications.append((mod_json, key, orig_val, new_val))
-                            
                     walk_and_modify(value, path + [key])
             elif isinstance(obj, list):
                 for i, item in enumerate(obj):
                     walk_and_modify(item, path + [i])
-                    
         walk_and_modify(json_data, [])
         return modifications
 
@@ -187,6 +204,10 @@ class BurpExtender(IBurpExtender, IHttpListener):
     # ==========================================
     def send_and_diff(self, attack_type, target, orig_val, fuzz_val, orig_size, httpService, fuzzed_request):
         try:
+            # STEALTH: Apply the requested throttle delay
+            if CONFIG["stealth_mode"]["delay_seconds"] > 0:
+                time.sleep(CONFIG["stealth_mode"]["delay_seconds"])
+
             httpRequestResponse = self._callbacks.makeHttpRequest(httpService, fuzzed_request)
             fuzzed_response = httpRequestResponse.getResponse()
             
